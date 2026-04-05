@@ -1,0 +1,679 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>Parabeln – Zuordnungspuzzle</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.4/p5.min.js"></script>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #f0eef8; }
+    canvas { display: block; touch-action: none; }
+  </style>
+</head>
+<body>
+<script>
+// ============================================================
+//  PARABOLA PUZZLE  –  p5.js  (single-file, iPad-ready)
+// ============================================================
+
+// ── Palette ─────────────────────────────────────────────────
+const C = {
+  bg:        '#f0eef8',
+  surface:   '#ffffff',
+  header:    '#7c6fcd',
+  headerTxt: '#ffffff',
+  row1:      '#ede9fb',
+  row2:      '#e8f4fd',
+  row3:      '#e8fbf0',
+  border:    '#c9c3e8',
+  cardEq:    '#fff9e6',
+  cardEqBdr: '#f5d06e',
+  cardVx:    '#e6f7ff',
+  cardVxBdr: '#6ec6f5',
+  cardGr:    '#f0fff4',
+  cardGrBdr: '#6ed9a0',
+  ok:        '#22c55e',
+  err:       '#ef4444',
+  btnCtrl:   '#7c6fcd',
+  btnReset:  '#94a3b8',
+  txtDark:   '#2d2540',
+  txtMid:    '#5a5280',
+  shadow:    'rgba(100,90,160,0.13)',
+};
+
+// ── Layout constants (will be scaled) ──────────────────────
+// Base design at 1024 × 768
+let S;   // scale factor (set in setup / windowResized)
+let W, H;
+
+// ── Data definitions ────────────────────────────────────────
+// Each card has: id, type ('eq'|'vertex'|'graph'), label, correctCol (1-3 or null)
+const CARD_DEFS = [
+  // Equations
+  { id:'eq1', type:'eq',     label:'f(x) = x²',              correctCol: 1 },
+  { id:'eq2', type:'eq',     label:'g(x) = (x − 2)² + 3',    correctCol: 2 },
+  { id:'eq3', type:'eq',     label:'h(x) = (x + 1)² − 2',    correctCol: 3 },
+  // Vertices
+  { id:'vx1', type:'vertex', label:'S₁ (0 | 0)',              correctCol: 1 },
+  { id:'vx2', type:'vertex', label:'S₂ (2 | 3)',              correctCol: 2 },
+  { id:'vx3', type:'vertex', label:'S₃ (−1 | −2)',            correctCol: 3 },
+  { id:'vx4', type:'vertex', label:'S₄ (1 | −2)',             correctCol: null }, // distractor
+  // Graphs
+  { id:'gr1', type:'graph',  label:'f(x) = x²',              correctCol: 1, fn: x => x*x,         vx:[0,0]  },
+  { id:'gr2', type:'graph',  label:'g(x) = (x−2)²+3',        correctCol: 2, fn: x => (x-2)**2+3, vx:[2,3]  },
+  { id:'gr3', type:'graph',  label:'h(x) = (x+1)²−2',        correctCol: 3, fn: x => (x+1)**2-2, vx:[-1,-2]},
+];
+
+// Rows: 0=graph, 1=equation, 2=vertex
+const ROW_TYPES = ['graph','eq','vertex'];
+
+// ── State ───────────────────────────────────────────────────
+let cards = [];        // Card instances
+let cells = [];        // Cell instances (3 cols × 3 rows)
+let dragging = null;   // currently dragged card
+let dragOffX = 0, dragOffY = 0;
+let checked = false;   // has "Kontrolle" been pressed?
+let btnCtrl, btnReset; // Button objects
+
+// ── p5 entry points ─────────────────────────────────────────
+function setup() {
+  let cnv = createCanvas(windowWidth, windowHeight);
+  cnv.style('touch-action','none');
+  textFont('Georgia');
+  recalcLayout();
+  buildScene();
+}
+
+function draw() {
+  background(C.bg);
+  drawTable();
+  // Draw cells (highlight drop target)
+  for (let c of cells) c.draw();
+  // Draw non-dragged cards first
+  for (let card of cards) {
+    if (card !== dragging) card.draw();
+  }
+  // Draw dragged card on top
+  if (dragging) dragging.draw();
+  // Draw buttons
+  btnCtrl.draw();
+  btnReset.draw();
+  // Title
+  drawTitle();
+}
+
+// ── Layout ──────────────────────────────────────────────────
+let TABLE_X, TABLE_Y, TABLE_W, TABLE_H;
+let COL_W, ROW_H, HEADER_H;
+let TRAY_Y, TRAY_H;
+let CARD_W, CARD_H_EQ, CARD_H_VX, CARD_H_GR;
+
+function recalcLayout() {
+  W = width; H = height;
+
+  // ── Change 3: fit everything on screen ──────────────────────
+  // Fixed vertical budget (base units at S=1):
+  //   title:       36
+  //   table:       44 + 110 + 56 + 56  = 266
+  //   gap after table: 20
+  //   graph-card row:  94
+  //   gap:             10
+  //   grid row 1 (eq/vx): 44
+  //   gap:             10
+  //   grid row 2 (eq/vx): 44
+  //   gap:             14
+  //   buttons:         40
+  //   bottom pad:      12
+  //   total base:  ≈ 550
+  // Horizontal budget: table needs 140 + 3×200 = 740 base units
+  // Pick S so both fit with a small margin.
+  const BASE_H = 36 + 266 + 20 + 94 + 10 + 44 + 10 + 44 + 14 + 40 + 12; // 590
+  const BASE_W = 740 + 40; // table + side padding
+  S = min(W / BASE_W, H / BASE_H, 1.4); // cap at 1.4 so it never grows huge
+
+  HEADER_H = 44 * S;
+  COL_W    = 200 * S;
+  ROW_H    = [110, 56, 56].map(v => v * S); // graph row taller
+
+  TABLE_W  = COL_W * 3 + 140 * S; // 140 = row-label column
+  TABLE_H  = HEADER_H + ROW_H[0] + ROW_H[1] + ROW_H[2];
+  TABLE_X  = (W - TABLE_W) / 2;
+  TABLE_Y  = 36 * S;
+
+  TRAY_Y   = TABLE_Y + TABLE_H + 20 * S;
+  TRAY_H   = H - TRAY_Y - 16 * S;
+
+  CARD_W    = 168 * S;
+  CARD_H_GR = 94  * S;
+  CARD_H_EQ = 44  * S;
+  CARD_H_VX = 44  * S;
+}
+
+function buildScene() {
+  cells = [];
+  cards = [];
+
+  // Build cells: 3 cols × 3 rows
+  const rowLabels = ['Parabel', 'Funktionsgleichung', 'Scheitelpunkt'];
+  const LABEL_W = 140 * S;
+  for (let col = 0; col < 3; col++) {
+    let cx = TABLE_X + LABEL_W + col * COL_W;
+    let cy = TABLE_Y + HEADER_H;
+    for (let row = 0; row < 3; row++) {
+      let rh = ROW_H[row];
+      cells.push(new Cell(cx, cy, COL_W, rh, col+1, ROW_TYPES[row]));
+      cy += rh;
+    }
+  }
+
+  // Build cards and lay them out in tray
+  let eqs    = CARD_DEFS.filter(d => d.type === 'eq');
+  let vxs    = CARD_DEFS.filter(d => d.type === 'vertex');
+  let graphs = CARD_DEFS.filter(d => d.type === 'graph');
+
+  // Change 2: shuffle non-graph cards (Fisher-Yates) so order is random each time
+  let nonGraphs = [...eqs, ...vxs];
+  for (let i = nonGraphs.length - 1; i > 0; i--) {
+    let j = Math.floor(Math.random() * (i + 1));
+    [nonGraphs[i], nonGraphs[j]] = [nonGraphs[j], nonGraphs[i]];
+  }
+
+  // Graph defs stay in original order; non-graphs are shuffled
+  let allDefs = [...graphs, ...nonGraphs];
+  layoutTray(allDefs);
+}
+
+function layoutTray(defs) {
+  // Arrange cards in tray:
+  //   Row 1 (unchanged): graph cards in a single centred row
+  //   Rows 2-3 (Change 1): non-graph cards in a 2×2 grid (4 slots, one empty)
+  let graphs = defs.filter(d => d.type === 'graph');
+  let others = defs.filter(d => d.type !== 'graph'); // eqs + vertices, already shuffled (Change 2)
+
+  let gap = 14 * S;
+
+  // ── Graph cards row (unchanged layout) ──────────────────────
+  let totalGrW = graphs.length * CARD_W + (graphs.length - 1) * gap;
+  let grStartX = (W - totalGrW) / 2;
+  let grStartY = TRAY_Y + 8 * S;
+  for (let i = 0; i < graphs.length; i++) {
+    let x = grStartX + i * (CARD_W + gap);
+    let c = new Card(graphs[i], x, grStartY, CARD_W, CARD_H_GR);
+    c.homeX = x; c.homeY = grStartY;
+    cards.push(c);
+  }
+
+  // ── Change 1: non-graph cards in a 2×2 grid ─────────────────
+  // Grid: 2 columns × 2 rows = 4 slots.
+  // 3 cards fill slots 0-2; slot 3 stays empty (visually consistent spacing).
+  const GRID_COLS = 2;
+  const GRID_ROWS = 2;
+  let gridW = GRID_COLS * CARD_W + (GRID_COLS - 1) * gap;
+  let gridStartX = (W - gridW) / 2;
+  let gridStartY = grStartY + CARD_H_GR + gap + 10 * S;
+
+  for (let i = 0; i < others.length; i++) {
+    // i goes 0..2; slot 3 is intentionally left empty
+    let col = i % GRID_COLS;
+    let row = Math.floor(i / GRID_COLS);
+    let x = gridStartX + col * (CARD_W + gap);
+    let y = gridStartY + row * (CARD_H_EQ + gap);
+    let h = (others[i].type === 'eq') ? CARD_H_EQ : CARD_H_VX;
+    let c = new Card(others[i], x, y, CARD_W, h);
+    c.homeX = x; c.homeY = y;
+    cards.push(c);
+  }
+
+  // ── Buttons: Change 1 — right side of screen, stacked vertically ──
+  // Placed in the tray area to the right of the card columns, never overlapping cards.
+  let bW = 150 * S, bH = 40 * S;
+  let bGap = 12 * S; // vertical gap between the two buttons
+  let bX = W - bW - 16 * S; // right-aligned with 16px margin from edge
+  // Centre the button stack vertically within the tray area
+  let stackH = bH + bGap + bH;
+  let stackTopY = TRAY_Y + (TRAY_H - stackH) / 2;
+  stackTopY = max(stackTopY, TRAY_Y + 8 * S); // never above tray
+  stackTopY = min(stackTopY, H - stackH - 8 * S); // never off bottom
+  btnCtrl  = new Button(bX, stackTopY,          bW, bH, 'Kontrolle', C.btnCtrl,  checkAnswers);
+  btnReset = new Button(bX, stackTopY + bH + bGap, bW, bH, 'Neustart',  C.btnReset, resetAll);
+}
+
+// ── Drawing helpers ──────────────────────────────────────────
+function drawTitle() {
+  push();
+  fill(C.txtDark);
+  textSize(20 * S);
+  textAlign(CENTER, TOP);
+  textStyle(BOLD);
+  text('Parabeln – Zuordnung', W/2, 14 * S);
+  pop();
+}
+
+function drawTable() {
+  const LABEL_W = 140 * S;
+  const colHeaders = ['Funktion 1', 'Funktion 2', 'Funktion 3'];
+  const rowLabels  = ['Parabel', 'Gleichung', 'Scheitelpunkt'];
+  const rowColors  = [C.row1, C.cardEq, C.cardVx]; // Change 2: eq row = cardEq color, vertex row = cardVx color; graph row unchanged
+
+  push();
+  // Table background
+  fill(C.surface); stroke(C.border); strokeWeight(1.5 * S);
+  rect(TABLE_X, TABLE_Y, TABLE_W, TABLE_H, 12 * S);
+
+  // Header row
+  fill(C.header); noStroke();
+  rect(TABLE_X, TABLE_Y, TABLE_W, HEADER_H, 12 * S, 12 * S, 0, 0);
+
+  // Header: empty first cell + col headers
+  fill(C.headerTxt);
+  textSize(13.5 * S); textAlign(CENTER, CENTER); textStyle(BOLD);
+  for (let i = 0; i < 3; i++) {
+    let cx = TABLE_X + LABEL_W + i * COL_W + COL_W/2;
+    text(colHeaders[i], cx, TABLE_Y + HEADER_H/2);
+  }
+
+  // Row backgrounds + labels
+  let cy = TABLE_Y + HEADER_H;
+  for (let row = 0; row < 3; row++) {
+    let rh = ROW_H[row];
+    // Row bg
+    fill(rowColors[row]); stroke(C.border); strokeWeight(1 * S);
+    rect(TABLE_X, cy, TABLE_W, rh);
+    // Label cell
+    fill(C.txtMid); noStroke();
+    textSize(12 * S); textAlign(CENTER, CENTER); textStyle(ITALIC);
+    text(rowLabels[row], TABLE_X + LABEL_W/2, cy + rh/2);
+    // Vertical line after label
+    stroke(C.border); strokeWeight(1 * S);
+    line(TABLE_X + LABEL_W, cy, TABLE_X + LABEL_W, cy + rh);
+    // Inter-col lines
+    for (let col = 1; col < 3; col++) {
+      let lx = TABLE_X + LABEL_W + col * COL_W;
+      line(lx, cy, lx, cy + rh);
+    }
+    cy += rh;
+  }
+  pop();
+}
+
+// ── Parabola mini-graph drawing ──────────────────────────────
+function drawMiniGraph(fn, vx, x, y, w, h) {
+  // Coordinate system range
+  const xMin = -4, xMax = 4, yMin = -3, yMax = 7;
+
+  push();
+  // Clip region (soft)
+  fill(255); stroke(C.cardGrBdr); strokeWeight(1.2 * S);
+  rect(x, y, w, h, 6 * S);
+
+  // Map helpers
+  let mapX = px => map(px, xMin, xMax, x + 10*S, x + w - 10*S);
+  let mapY = py => map(py, yMin, yMax, y + h - 8*S, y + 8*S);
+
+  // Grid lines (faint)
+  stroke(220); strokeWeight(0.6 * S);
+  for (let gx = Math.ceil(xMin); gx <= Math.floor(xMax); gx++) {
+    line(mapX(gx), y+4*S, mapX(gx), y+h-4*S);
+  }
+  for (let gy = Math.ceil(yMin); gy <= Math.floor(yMax); gy++) {
+    line(x+4*S, mapY(gy), x+w-4*S, mapY(gy));
+  }
+
+  // Axes
+  stroke(150); strokeWeight(1.2 * S);
+  // x-axis
+  if (yMin <= 0 && 0 <= yMax)
+    line(x+4*S, mapY(0), x+w-4*S, mapY(0));
+  // y-axis
+  if (xMin <= 0 && 0 <= xMax)
+    line(mapX(0), y+4*S, mapX(0), y+h-4*S);
+
+  // Axis labels (small)
+  fill(160); noStroke(); textSize(7*S); textAlign(CENTER, TOP);
+  for (let gx = Math.ceil(xMin); gx <= Math.floor(xMax); gx++) {
+    if (gx !== 0) text(gx, mapX(gx), mapY(0)+1*S);
+  }
+  textAlign(RIGHT, CENTER);
+  for (let gy = Math.ceil(yMin); gy <= Math.floor(yMax); gy++) {
+    if (gy !== 0) text(gy, mapX(0)-1*S, mapY(gy));
+  }
+
+  // Parabola curve
+  stroke(C.header); strokeWeight(2.2 * S); noFill();
+  beginShape();
+  for (let px = xMin; px <= xMax; px += 0.05) {
+    let py = fn(px);
+    if (py >= yMin && py <= yMax) {
+      vertex(mapX(px), mapY(py));
+    } else {
+      endShape();
+      beginShape();
+    }
+  }
+  endShape();
+
+  // Vertex dot
+  fill(C.err); noStroke();
+  ellipse(mapX(vx[0]), mapY(vx[1]), 6*S, 6*S);
+
+  pop();
+}
+
+// ── Card class ───────────────────────────────────────────────
+class Card {
+  constructor(def, x, y, w, h) {
+    this.def  = def;
+    this.x    = x;  this.y = y;
+    this.w    = w;  this.h = h;
+    this.homeX = x; this.homeY = y;
+    this.cell  = null;   // assigned cell
+    this.feedback = null; // null | 'ok' | 'err'
+    // animation
+    this.targetX = x; this.targetY = y;
+    this.animating = false;
+  }
+
+  get cx() { return this.x + this.w/2; }
+  get cy() { return this.y + this.h/2; }
+
+  update() {
+    if (this.animating) {
+      this.x = lerp(this.x, this.targetX, 0.18);
+      this.y = lerp(this.y, this.targetY, 0.18);
+      if (dist(this.x, this.y, this.targetX, this.targetY) < 0.5) {
+        this.x = this.targetX; this.y = this.targetY;
+        this.animating = false;
+      }
+    }
+  }
+
+  moveTo(tx, ty) {
+    this.targetX = tx; this.targetY = ty;
+    this.animating = true;
+  }
+
+  contains(px, py) {
+    return px >= this.x && px <= this.x + this.w &&
+           py >= this.y && py <= this.y + this.h;
+  }
+
+  draw() {
+    this.update();
+
+    let isDragged = (this === dragging);
+    let bdr, bg;
+    switch(this.def.type) {
+      case 'eq':     bg = C.cardEq; bdr = C.cardEqBdr; break;
+      case 'vertex': bg = C.cardVx; bdr = C.cardVxBdr; break;
+      case 'graph':  bg = C.cardGr; bdr = C.cardGrBdr; break;
+    }
+
+    push();
+    // Shadow
+    if (isDragged) {
+      drawingContext.shadowOffsetX = 4 * S;
+      drawingContext.shadowOffsetY = 6 * S;
+      drawingContext.shadowBlur    = 18 * S;
+      drawingContext.shadowColor   = 'rgba(80,60,150,0.25)';
+    } else {
+      drawingContext.shadowOffsetX = 2 * S;
+      drawingContext.shadowOffsetY = 3 * S;
+      drawingContext.shadowBlur    = 8 * S;
+      drawingContext.shadowColor   = C.shadow;
+    }
+
+    // Card body
+    fill(bg);
+    stroke(bdr); strokeWeight(isDragged ? 2.2*S : 1.5*S);
+    rect(this.x, this.y, this.w, this.h, 9 * S);
+
+    drawingContext.shadowColor = 'transparent';
+
+    // Feedback overlay
+    if (this.feedback === 'ok') {
+      fill(C.ok + '33'); noStroke();
+      rect(this.x, this.y, this.w, this.h, 9*S);
+      fill(C.ok); textSize(18*S); textAlign(RIGHT, TOP);
+      text('✓', this.x + this.w - 7*S, this.y + 5*S);
+    } else if (this.feedback === 'err') {
+      fill(C.err + '22'); noStroke();
+      rect(this.x, this.y, this.w, this.h, 9*S);
+      fill(C.err); textSize(16*S); textAlign(RIGHT, TOP);
+      text('✗', this.x + this.w - 7*S, this.y + 5*S);
+    }
+
+    // Content
+    if (this.def.type === 'graph') {
+      let pad = 5 * S;
+      drawMiniGraph(this.def.fn, this.def.vx,
+        this.x + pad, this.y + pad, this.w - 2*pad, this.h - 2*pad);
+    } else {
+      fill(C.txtDark); noStroke();
+      textSize(13 * S); textAlign(CENTER, CENTER); textStyle(NORMAL);
+      text(this.def.label, this.x + this.w/2, this.y + this.h/2);
+    }
+    pop();
+  }
+}
+
+// ── Cell class ───────────────────────────────────────────────
+class Cell {
+  constructor(x, y, w, h, col, type) {
+    this.x   = x; this.y = y;
+    this.w   = w; this.h = h;
+    this.col  = col;   // 1-3
+    this.type = type;  // 'eq'|'vertex'|'graph'
+    this.card = null;  // placed card
+    this.highlighted = false;
+  }
+
+  contains(px, py) {
+    return px >= this.x && px <= this.x + this.w &&
+           py >= this.y && py <= this.y + this.h;
+  }
+
+  accepts(card) {
+    return card.def.type === this.type;
+  }
+
+  get centerX() { return this.x + this.w/2; }
+  get centerY() { return this.y + this.h/2; }
+
+  cardX(cardW) { return this.centerX - cardW/2; }
+  cardY(cardH) { return this.centerY - cardH/2; }
+
+  draw() {
+    if (this.highlighted) {
+      push();
+      fill('rgba(124,111,205,0.12)');
+      noStroke();
+      rect(this.x+2*S, this.y+2*S, this.w-4*S, this.h-4*S, 6*S);
+      stroke(C.header); strokeWeight(2*S); noFill();
+      rect(this.x+2*S, this.y+2*S, this.w-4*S, this.h-4*S, 6*S);
+      pop();
+    }
+  }
+}
+
+// ── Button class ─────────────────────────────────────────────
+class Button {
+  constructor(x, y, w, h, label, col, action) {
+    this.x = x; this.y = y;
+    this.w = w; this.h = h;
+    this.label  = label;
+    this.col    = col;
+    this.action = action;
+    this.hover  = false;
+  }
+
+  contains(px, py) {
+    return px >= this.x && px <= this.x + this.w &&
+           py >= this.y && py <= this.y + this.h;
+  }
+
+  draw() {
+    push();
+    drawingContext.shadowOffsetX = 2*S;
+    drawingContext.shadowOffsetY = 3*S;
+    drawingContext.shadowBlur    = 8*S;
+    drawingContext.shadowColor   = 'rgba(0,0,0,0.15)';
+    fill(this.hover ? lerpColor(color(this.col), color('#000'), 0.08) : this.col);
+    noStroke();
+    rect(this.x, this.y, this.w, this.h, 20*S);
+    drawingContext.shadowColor = 'transparent';
+    fill(255); textSize(14*S); textAlign(CENTER, CENTER); textStyle(BOLD);
+    text(this.label, this.x + this.w/2, this.y + this.h/2);
+    pop();
+  }
+}
+
+// ── Drag & Drop logic ────────────────────────────────────────
+function pickCard(px, py) {
+  // top-most card first
+  for (let i = cards.length - 1; i >= 0; i--) {
+    if (cards[i].contains(px, py)) return cards[i];
+  }
+  return null;
+}
+
+function startDrag(px, py) {
+  let card = pickCard(px, py);
+  if (!card) return;
+
+  // Detach from cell if placed
+  if (card.cell) {
+    card.cell.card = null;
+    card.cell = null;
+  }
+  card.feedback = null;
+  checked = false; // reset check state visually
+
+  dragging = card;
+  dragOffX = px - card.x;
+  dragOffY = py - card.y;
+
+  // Bring to front
+  cards.splice(cards.indexOf(card), 1);
+  cards.push(card);
+}
+
+function moveDrag(px, py) {
+  if (!dragging) return;
+  dragging.x = px - dragOffX;
+  dragging.y = py - dragOffY;
+  dragging.animating = false;
+
+  // Highlight compatible cells
+  for (let cell of cells) {
+    cell.highlighted = cell.accepts(dragging) &&
+                       cell.contains(dragging.cx, dragging.cy) &&
+                       cell.card === null;
+  }
+}
+
+function endDrag(px, py) {
+  if (!dragging) return;
+
+  // Find best cell
+  let best = null;
+  for (let cell of cells) {
+    if (cell.accepts(dragging) &&
+        cell.contains(dragging.cx, dragging.cy) &&
+        cell.card === null) {
+      best = cell;
+      break;
+    }
+  }
+
+  if (best) {
+    // Place card
+    best.card = dragging;
+    dragging.cell = best;
+    dragging.moveTo(best.cardX(dragging.w), best.cardY(dragging.h));
+  } else {
+    // Return home
+    dragging.moveTo(dragging.homeX, dragging.homeY);
+  }
+
+  // Clear highlights
+  for (let cell of cells) cell.highlighted = false;
+  dragging = null;
+}
+
+// ── Check answers ────────────────────────────────────────────
+function checkAnswers() {
+  checked = true;
+  for (let card of cards) {
+    if (!card.cell) { card.feedback = null; continue; }
+    let correctCol = card.def.correctCol;
+    if (correctCol === null) {
+      card.feedback = 'err';
+    } else {
+      card.feedback = (card.cell.col === correctCol) ? 'ok' : 'err';
+    }
+  }
+}
+
+// ── Reset ────────────────────────────────────────────────────
+function resetAll() {
+  checked = false;
+  for (let cell of cells) cell.card = null;
+  for (let card of cards) {
+    card.cell = null;
+    card.feedback = null;
+    card.moveTo(card.homeX, card.homeY);
+  }
+  dragging = null;
+}
+
+// ── p5 mouse events ──────────────────────────────────────────
+function mousePressed() {
+  if (btnCtrl.contains(mouseX, mouseY))  { btnCtrl.action();  return; }
+  if (btnReset.contains(mouseX, mouseY)) { btnReset.action(); return; }
+  startDrag(mouseX, mouseY);
+}
+function mouseMoved()   { hoverButtons(mouseX, mouseY); }
+function mouseDragged() { moveDrag(mouseX, mouseY); }
+function mouseReleased(){ endDrag(mouseX, mouseY); }
+
+function hoverButtons(px, py) {
+  btnCtrl.hover  = btnCtrl.contains(px, py);
+  btnReset.hover = btnReset.contains(px, py);
+}
+
+// ── p5 touch events ──────────────────────────────────────────
+function touchStarted() {
+  let t = touches[0];
+  if (!t) return false;
+  if (btnCtrl.contains(t.x, t.y))  { btnCtrl.action();  return false; }
+  if (btnReset.contains(t.x, t.y)) { btnReset.action(); return false; }
+  startDrag(t.x, t.y);
+  return false;
+}
+function touchMoved() {
+  let t = touches[0];
+  if (!t) return false;
+  moveDrag(t.x, t.y);
+  return false;
+}
+function touchEnded() {
+  let t = touches[0];
+  let px = t ? t.x : (dragging ? dragging.cx : 0);
+  let py = t ? t.y : (dragging ? dragging.cy : 0);
+  endDrag(px, py);
+  return false;
+}
+
+// ── Responsive resize ────────────────────────────────────────
+function windowResized() {
+  resizeCanvas(windowWidth, windowHeight);
+  recalcLayout();
+  // Rebuild
+  cards = [];
+  cells = [];
+  buildScene();
+}
+</script>
+</body>
+</html>
